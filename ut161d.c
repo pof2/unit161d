@@ -106,6 +106,7 @@ static void mm_main(hid_device *handle, int count, int delay_ms)
 	struct timespec ts;
 	struct tm *tm_info;
 	char timestamp[32];
+	int timeout_ms = 1000;
 
 	while(1) {
 		/* Magic values. Captured from UNI-T windows SW */
@@ -122,29 +123,30 @@ static void mm_main(hid_device *handle, int count, int delay_ms)
 			print_err("hid_write failed");
 			exit(1);
 		}
-
-		res = hid_read(handle, buf, sizeof(buf));
-		if (res != sizeof(buf)) {
-			print_err("hid_read failed");
-			exit(1);
-		}
-
-		dump_input(buf, sizeof(buf));
-
 		clock_gettime(CLOCK_REALTIME, &ts);
 		tm_info = localtime(&ts.tv_sec);
 		strftime(timestamp, sizeof(timestamp), "%H:%M:%S", tm_info);
 		printf("[%s.%03ld] ", timestamp, ts.tv_nsec / 1000000);
 
+		res = hid_read_timeout(handle, buf, sizeof(buf), timeout_ms);
+		if (res != sizeof(buf)) {
+			printf("hid read timeout\n");
+			print_err("hid_read failed");
+			goto next_sample;
+		}
+
+		dump_input(buf, sizeof(buf));
+
 		/* Data comes as ascii*/
 		for (i = 0; i < DATA_LEN;i++) {
 			if (!isprint(buf[i+DATA_OFFSET])) {
-				fprintf(stderr, "Bad data");
-				exit(1);
+				printf("Bad data\n");
+				goto next_sample;
 			}
 			putchar(buf[i+DATA_OFFSET]);
 		}
 		print_unit(buf[UNIT_OFFSET]);
+next_sample:
 		samples++;
 		if (count > 0 && samples >= count)
 			break;
