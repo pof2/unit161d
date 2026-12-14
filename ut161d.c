@@ -26,6 +26,19 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <time.h>
+
+#define DUMP_INPUT 0
+
+static void dump_input(unsigned char *buf, int len)
+{
+#if DUMP_INPUT
+	int i;
+	for (i = 0; i < len; i++)
+		printf("%02x ", buf[i]);
+	printf("\n");
+#endif
+}
 
 #include <wchar.h>
 #include <hidapi.h>
@@ -66,6 +79,8 @@ char *units[] = {
 	"lozV",
 };
 
+static int verbose;
+
 static void print_unit(char unit)
 {
 	if (unit > UNITS_MAX) {
@@ -75,11 +90,22 @@ static void print_unit(char unit)
 	puts(units[unit]);
 }
 
-static void mm_main(hid_device *handle)
+
+void print_err(const char *msg)
+{
+	if (verbose)
+		fprintf(stderr, "%s\n", msg);
+}
+
+static void mm_main(hid_device *handle, int count, int delay_ms)
 {
 	int res;
 	unsigned char buf[HIDMSG_SIZE];
 	int i;
+	int samples = 0;
+	struct timespec ts;
+	struct tm *tm_info;
+	char timestamp[32];
 
 	while(1) {
 		/* Magic values. Captured from UNI-T windows SW */
@@ -93,21 +119,22 @@ static void mm_main(hid_device *handle)
 
 		res = hid_write(handle, buf, sizeof(buf));
 		if (res != sizeof(buf)) {
-				fprintf(stderr, "hid_write failed");
-				exit(1);
+			print_err("hid_write failed");
+			exit(1);
 		}
 
 		res = hid_read(handle, buf, sizeof(buf));
 		if (res != sizeof(buf)) {
-				fprintf(stderr, "hid_write failed");
-				exit(1);
+			print_err("hid_read failed");
+			exit(1);
 		}
 
-/*
-		// Dump raw hid msg
-		for (i = 0; i <31; i++)
-			printf("%02x ", buf[i]);
-*/
+		dump_input(buf, sizeof(buf));
+
+		clock_gettime(CLOCK_REALTIME, &ts);
+		tm_info = localtime(&ts.tv_sec);
+		strftime(timestamp, sizeof(timestamp), "%H:%M:%S", tm_info);
+		printf("[%s.%03ld] ", timestamp, ts.tv_nsec / 1000000);
 
 		/* Data comes as ascii*/
 		for (i = 0; i < DATA_LEN;i++) {
@@ -118,7 +145,10 @@ static void mm_main(hid_device *handle)
 			putchar(buf[i+DATA_OFFSET]);
 		}
 		print_unit(buf[UNIT_OFFSET]);
-		usleep(1000000);
+		samples++;
+		if (count > 0 && samples >= count)
+			break;
+		usleep(delay_ms * 1000);
 	}
 }
 
@@ -129,6 +159,26 @@ int main(int argc, char* argv[])
 	hid_device *handle;
 	int i;
 	unsigned char unit;
+	int count = 0;
+	int delay_ms = 1000;
+	int opt;
+
+	while ((opt = getopt(argc, argv, "vc:d:")) != -1) {
+		switch (opt) {
+		case 'v':
+			verbose = 1;
+			break;
+		case 'c':
+			count = atoi(optarg);
+			break;
+		case 'd':
+			delay_ms = atoi(optarg);
+			break;
+		default:
+			fprintf(stderr, "Usage: %s [-v] [-c count] [-d delay_ms]\n", argv[0]);
+			exit(1);
+		}
+	}
 
 	res = hid_init();
 
@@ -138,16 +188,20 @@ int main(int argc, char* argv[])
 		hid_exit();
 		exit(1);
 	}
-	res = hid_get_manufacturer_string(handle, wstr, MAX_STR);
-	printf("Manufacturer String: %ls\n", wstr);
-	res = hid_get_product_string(handle, wstr, MAX_STR);
-	printf("Product String: %ls\n", wstr);
-	res = hid_get_serial_number_string(handle, wstr, MAX_STR);
-	printf("Serial Number String: (%d) %ls\n", wstr[0], wstr);
-	res = hid_get_indexed_string(handle, 1, wstr, MAX_STR);
-	printf("Indexed String 1: %ls\n", wstr);
 
-	mm_main(handle);
+
+	if (verbose) {
+		res = hid_get_manufacturer_string(handle, wstr, MAX_STR);
+		printf("Manufacturer String: %ls\n", wstr);
+		res = hid_get_product_string(handle, wstr, MAX_STR);
+		printf("Product String: %ls\n", wstr);
+		res = hid_get_serial_number_string(handle, wstr, MAX_STR);
+		printf("Serial Number String: (%d) %ls\n", wstr[0], wstr);
+		res = hid_get_indexed_string(handle, 1, wstr, MAX_STR);
+		printf("Indexed String 1: %ls\n", wstr);
+	}
+
+	mm_main(handle, count, delay_ms);
 
 	hid_close(handle);
 	res = hid_exit();
